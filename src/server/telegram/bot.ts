@@ -31,7 +31,7 @@ const mainMenuKeyboard = new InlineKeyboard()
   .text("Panduan Keamanan", "menu:panduan")
   .row()
   .text("Laporkan Penipuan", "menu:lapor")
-  .url("Buka Web AntiScamID", "https://antiscamid-dev.ahmadzidni.com");
+  .url("Buka Web AntiScamID", "https://antiscamid.ahmadzidni.com");
 
 const backToMenuKeyboard = new InlineKeyboard().text(
   "« Kembali ke Menu Utama",
@@ -124,7 +124,7 @@ function getPanduanText() {
 }
 
 // ==========================================
-// LOGIKA PEMERIKSAAN TEKS
+// LOGIKA PEMERIKSAAN & PELAPORAN TEKS
 // ==========================================
 
 async function handleCheckText(
@@ -179,6 +179,48 @@ async function handleCheckText(
       ctx.chat.id,
       waitMsg.message_id,
       "Layanan analisis sedang tidak merespons. Silakan coba beberapa saat lagi.",
+    );
+  }
+}
+
+async function processManualReport(ctx: Context, content: string) {
+  if (!ctx.from || !ctx.chat) return;
+
+  const cleanContent = content.trim();
+  if (cleanContent.length < 5) {
+    await ctx.reply(
+      "Teks terlalu pendek. Masukkan minimal 5 karakter untuk dilaporkan.",
+    );
+    return;
+  }
+
+  try {
+    const caller = await getBotCaller();
+    const report = await caller.bot.submitReport({
+      telegramUserId: String(ctx.from.id),
+      telegramChatId: String(ctx.chat.id),
+      telegramUsername: ctx.from.username,
+      content: cleanContent,
+    });
+
+    await ctx.reply(
+      [
+        "<b>Laporan Berhasil Dikirim</b>",
+        "────────────────────",
+        `ID Pelaporan: <code>${escapeHtml(String(report.id))}</code>`,
+        "Status: <b>Menunggu Verifikasi Admin (PENDING)</b>",
+        "",
+        "Terima kasih atas kontribusi Anda dalam pembaruan basis data keamanan.",
+      ].join("\n"),
+      {
+        parse_mode: "HTML",
+        reply_markup: backToMenuKeyboard,
+      },
+    );
+  } catch {
+    await ctx.reply(
+      "Gagal mengirim laporan. Silakan coba beberapa saat lagi.",
+      { reply_markup: backToMenuKeyboard },
     );
   }
 }
@@ -242,7 +284,7 @@ bot.command("bantuan", async (ctx) => {
     {
       parse_mode: "HTML",
       reply_markup: new InlineKeyboard()
-        .url("Buka Portal Web", "https://antiscamid-dev.ahmadzidni.com")
+        .url("Buka Portal Web", "https://antiscamid.ahmadzidni.com")
         .row()
         .text("« Kembali ke Menu Utama", "menu:start"),
     },
@@ -250,11 +292,17 @@ bot.command("bantuan", async (ctx) => {
 });
 
 bot.command("cek", async (ctx) => {
-  const payload = ctx.match;
+  const payload = ctx.match.trim();
   if (!payload) {
     await ctx.reply(
-      "Format perintah: <code>/cek [isi pesan yang akan diperiksa]</code>",
-      { parse_mode: "HTML" },
+      "Silakan <b>tempel (paste)</b> atau ketik isi pesan yang ingin diperiksa:",
+      {
+        parse_mode: "HTML",
+        reply_markup: {
+          force_reply: true,
+          input_field_placeholder: "Tempel pesan mencurigakan di sini...",
+        },
+      },
     );
     return;
   }
@@ -262,39 +310,21 @@ bot.command("cek", async (ctx) => {
 });
 
 bot.command("lapor", async (ctx) => {
-  if (!ctx.from || !ctx.chat) return;
   const payload = ctx.match.trim();
-
-  if (payload.length < 5) {
+  if (!payload) {
     await ctx.reply(
-      "Format perintah: <code>/lapor [isi pesan yang akan dilaporkan]</code>",
-      { parse_mode: "HTML" },
+      "Silakan <b>tempel (paste)</b> atau ketik isi pesan penipuan yang ingin dilaporkan ke admin:",
+      {
+        parse_mode: "HTML",
+        reply_markup: {
+          force_reply: true,
+          input_field_placeholder: "Tempel pesan yang akan dilaporkan...",
+        },
+      },
     );
     return;
   }
-
-  const caller = await getBotCaller();
-  const report = await caller.bot.submitReport({
-    telegramUserId: String(ctx.from.id),
-    telegramChatId: String(ctx.chat.id),
-    telegramUsername: ctx.from.username,
-    content: payload,
-  });
-
-  await ctx.reply(
-    [
-      "<b>Laporan Berhasil Dikirim</b>",
-      "────────────────────",
-      `ID Pelaporan: <code>${escapeHtml(String(report.id))}</code>`,
-      "Status: <b>Menunggu Verifikasi Admin (PENDING)</b>",
-      "",
-      "Terima kasih atas kontribusi Anda dalam pembaruan basis data keamanan.",
-    ].join("\n"),
-    {
-      parse_mode: "HTML",
-      reply_markup: backToMenuKeyboard,
-    },
-  );
+  await processManualReport(ctx, payload);
 });
 
 // ==========================================
@@ -433,16 +463,29 @@ bot.callbackQuery(/^report:([a-zA-Z0-9_-]+)$/, async (ctx) => {
 // HANDLER PESAN OTOMATIS (TEKS, CAPTION, & MEDIA)
 // ==========================================
 
-// 1. Menangkap teks biasa, teks forward, maupun media yang disertai caption
+// 1. Menangkap teks biasa, teks forward, balasan ForceReply, maupun media yang disertai caption
 bot.on(["message:text", "message:caption"], async (ctx) => {
   const rawText = ctx.message.text ?? ctx.message.caption;
   if (!rawText || rawText.startsWith("/")) return;
 
+  // Cek apakah pesan ini merupakan balasan dari prompt ForceReply /lapor
+  const repliedTo = ctx.message.reply_to_message;
+  const repliedText =
+    repliedTo && "text" in repliedTo ? (repliedTo.text ?? "") : "";
+
+  if (
+    repliedTo?.from?.is_bot &&
+    repliedText.includes("yang ingin dilaporkan ke admin")
+  ) {
+    await processManualReport(ctx, rawText);
+    return;
+  }
+
+  // Selain itu (termasuk balasan ForceReply /cek atau chat langsung), jalankan pengecekan
   await handleCheckText(ctx, rawText, ctx.message.message_id);
 });
 
 // 2. Menangkap media tanpa teks (foto, dokumen/PDF, video, voice note, stiker, dll.)
-// Menangkap media tanpa teks (foto, dokumen/PDF, video, voice note, stiker, dll.)
 bot.on("message", async (ctx) => {
   await ctx.reply(
     [
